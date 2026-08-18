@@ -665,6 +665,14 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
       return false;
     }
 
+    // Don't sleep while a bond write may still be flushing to flash: deep
+    // sleep stops the FreeRTOS tick, stranding the deferred write and
+    // producing a bond with keys but no CCCD data (pairs, then never types).
+    if (kaleidoscope::driver::ble::BLEBluefruit::hasPendingBondWrite()) {
+      last_activity_time_ = now;
+      return false;
+    }
+
     // Don't sleep if LEDs were recently active
     if ((now - ledDriver().LEDsLastOn()) < 1000) {
       return false;

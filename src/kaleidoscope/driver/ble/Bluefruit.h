@@ -122,6 +122,14 @@ class BLEBluefruit : public Base {
   static void prepareForSleep();
   static void restoreAfterSleep();
 
+  // True while a deferred bond write may still be flushing to flash.
+  // Deep sleep stops the FreeRTOS tick, which would strand the write and
+  // leave a bond with keys but no CCCD data — callers must not enter deep
+  // sleep while this returns true.
+  static bool hasPendingBondWrite() {
+    return bond_write_pending && ((int32_t)(bond_write_deadline_ms - millis()) > 0);
+  }
+
  private:
   // Helper method to handle BLE operation keys
   kaleidoscope::EventHandlerResult handleBLEOperationKey(uint8_t keyCode);

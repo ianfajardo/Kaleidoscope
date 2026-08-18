@@ -363,6 +363,14 @@ bool BLEBluefruit::getConnectionSecurity(uint16_t conn_handle, ble_gap_conn_sec_
 
 void BLEBluefruit::stop_advertising_cb() {
   DEBUG_BLE_MSG("stop_advertising_cb: Advertising stopped");
+  // This callback only fires when advertising times out (the discoverable /
+  // pairing path still uses ADVERTISING_TIMEOUT). If we are still not
+  // connected, fall back to connectable advertising so a bonded host can
+  // reconnect at any time: the radio must never go permanently silent while
+  // we are awake and unconnected.
+  if (!Bluefruit.Periph.connected()) {
+    startConnectableAdvertising();
+  }
 }
 
 void BLEBluefruit::connect_cb(uint16_t conn_handle) {
