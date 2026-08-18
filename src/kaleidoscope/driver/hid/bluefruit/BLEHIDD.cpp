@@ -136,8 +136,10 @@ void HIDD::end() {
 }
 
 void HIDD::startReportProcessing() {
-  // Bail out if we have no connection
-  BLEConnection *conn = Bluefruit.Connection(0);
+  // Bail out if we have no connection. Use the actual current connection
+  // handle — handle 0 is only usually correct for a single peripheral link.
+  uint16_t conn_hdl   = Bluefruit.connHandle();
+  BLEConnection *conn = (conn_hdl == BLE_CONN_HANDLE_INVALID) ? nullptr : Bluefruit.Connection(conn_hdl);
   if (!conn || !conn->connected()) {
     return;
   }
@@ -267,8 +269,9 @@ void HIDD::processReportQueue_(void *pvParameters) {
 }
 
 bool HIDD::processNextReport_() {
-  // Check connection before attempting send
-  BLEConnection *conn = Bluefruit.Connection(0);
+  // Check connection before attempting send (real handle, not hardcoded 0)
+  uint16_t conn_hdl   = Bluefruit.connHandle();
+  BLEConnection *conn = (conn_hdl == BLE_CONN_HANDLE_INVALID) ? nullptr : Bluefruit.Connection(conn_hdl);
   if (!conn || !conn->connected()) {
     return false;
   }
@@ -319,6 +322,20 @@ bool HIDD::processNextReport_() {
     // Out of retries, remove the failed item
     DEBUG_BLE_MSG("Failed to send report, removing from queue");
     xQueueReceive(queue_handle_, &report, 0);
+
+    // HID reports are absolute state snapshots, so dropping one is safe as
+    // long as a NEWER report still delivers the final state. If we just
+    // dropped the last queued report, the host is now stuck with whatever
+    // state it last received — e.g. a key held down, autorepeating forever.
+    // Force a disconnect: the host clears its HID state on disconnect, and
+    // the reconnect machinery brings the link back clean.
+    if (uxQueueMessagesWaiting(queue_handle_) == 0) {
+      DEBUG_BLE_MSG("Dropped final queued report; disconnecting to clear host state");
+      uint16_t stuck_conn = Bluefruit.connHandle();
+      if (stuck_conn != BLE_CONN_HANDLE_INVALID) {
+        Bluefruit.disconnect(stuck_conn);
+      }
+    }
     return true;
   }
 }

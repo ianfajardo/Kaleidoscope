@@ -326,8 +326,18 @@ void BLEBluefruit::selectDevice(uint8_t device_id) {
     if (Bluefruit.Periph.connected()) {
       DEBUG_BLE_MSG("Disconnecting current connection");
       disconnect();
-      // Wait for disconnect to complete before changing device
-      delay(100);
+      // Wait for the disconnect to actually complete before reconfiguring.
+      // A fixed 100ms was frequently too short: sd_ble_gap_addr_set() fails
+      // with INVALID_STATE while a connection still exists, and the failure
+      // was silently ignored — the new slot then advertised with the OLD
+      // slot's identity address, cross-wiring bonds between hosts.
+      uint32_t disconnect_wait_start = millis();
+      while (Bluefruit.Periph.connected() && (millis() - disconnect_wait_start) < 1000) {
+        delay(10);
+      }
+      if (Bluefruit.Periph.connected()) {
+        DEBUG_BLE_MSG("WARNING: disconnect did not complete within 1s");
+      }
     } else {
       DEBUG_BLE_MSG("Device not connected, skipping disconnect");
     }
@@ -488,6 +498,18 @@ void BLEBluefruit::connect_cb(uint16_t conn_handle) {
   DEBUG_BLE_MSG("Connection start time recorded");
 
   Bluefruit.Security.setMITM(true);
+
+  // Send a Security Request now instead of waiting for the host to encrypt.
+  // Some hosts (Windows 11 in particular) reconnect to a bonded keyboard
+  // without promptly re-establishing encryption unless the peripheral asks;
+  // until encryption is up, every HID notify fails and the link looks
+  // "connected but not typing". requestPairing() is a non-blocking
+  // sd_ble_gap_authenticate() — for a bonded peer it triggers re-encryption
+  // with stored keys, for a new peer it nudges the host to start pairing
+  // (which a keyboard always wants anyway).
+  if (!conn->secured()) {
+    conn->requestPairing();
+  }
 }
 
 void BLEBluefruit::secured_cb(uint16_t conn_handle) {
@@ -873,7 +895,16 @@ void BLEBluefruit::setSlotSpecificAddress(uint8_t slot_id) {
   ble_gap_addr_t slot_addr = base_addr;
   slot_addr.addr[0] += slot_id;
 
-  Bluefruit.setAddr(&slot_addr);
+  // setAddr fails with INVALID_STATE while a connection is still tearing
+  // down. Advertising with the wrong identity address cross-wires bonds
+  // between slots, so retry briefly rather than ignoring the failure.
+  for (uint8_t attempt = 0; attempt < 10; attempt++) {
+    if (Bluefruit.setAddr(&slot_addr)) {
+      return;
+    }
+    delay(50);
+  }
+  DEBUG_BLE_MSG("ERROR: failed to set slot-specific address for slot ", slot_id);
 }
 
 void BLEBluefruit::disconnect() {
@@ -910,6 +941,13 @@ void BLEBluefruit::disconnectAndUnbond() {
 void BLEBluefruit::unbond() {
   uint16_t conn_handle = Bluefruit.connHandle();
   BLEConnection *conn  = Bluefruit.Connection(conn_handle);
+  // The peer can drop between our caller's connected-check and here, in
+  // which case connHandle() is invalid and conn is NULL — dereferencing it
+  // was a hard fault (spontaneous reboot mid-pairing).
+  if (!conn) {
+    DEBUG_BLE_MSG("unbond: no active connection, nothing to remove");
+    return;
+  }
   DEBUG_BLE_MSG("Disconnecting current connection and removing bond to peer address");
   ble_gap_addr_t peer_addr = conn->getPeerAddr();
   printBLEAddress("Removing bond to: ", peer_addr.addr);

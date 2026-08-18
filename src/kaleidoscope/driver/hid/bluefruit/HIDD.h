@@ -124,7 +124,11 @@ class HIDD : public BLEHidGeneric {
 
  private:
   static constexpr size_t QUEUE_SIZE               = 512;  // Absurdly large queue size
-  static constexpr uint16_t MAX_BLE_NOTIFY_RETRIES = 500;
+  // Each send attempt can itself block up to ~1s inside the core's bounded
+  // HVN retry loop, so keep this small: 8 attempts ≈ 8-10s worst case per
+  // report before it is dropped (previously 500, i.e. minutes of head-of-line
+  // blocking with every keystroke behind it silently discarded).
+  static constexpr uint16_t MAX_BLE_NOTIFY_RETRIES = 8;
   static constexpr uint8_t RETRY_DELAY_MS          = 10;  // Time between retries
   static constexpr uint8_t KEYSTROKE_INTERVAL_MS   = 1;
   ;  // Min time between keystrokes
