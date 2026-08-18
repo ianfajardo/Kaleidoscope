@@ -95,6 +95,7 @@ uint32_t Preonic::last_battery_check_time_      = 0;
 uint32_t Preonic::last_warning_time_            = 0;
 bool Preonic::warning_active_                   = false;
 bool Preonic::shutdown_active_                  = false;
+uint8_t Preonic::consecutive_shutdown_readings_ = 0;
 Preonic::BatteryStatus Preonic::battery_status_ = Preonic::BatteryStatus::Normal;
 
 //// `KeyScanner` here refers to the alias set up above, just like in the

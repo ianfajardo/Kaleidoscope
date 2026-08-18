@@ -301,6 +301,7 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
   static uint32_t last_warning_time_;
   static bool warning_active_;
   static bool shutdown_active_;
+  static uint8_t consecutive_shutdown_readings_;
   static constexpr uint32_t BATTERY_CHECK_INTERVAL_MS     = 10000;  // Check battery every 10 seconds
   static constexpr uint32_t WARNING_INTERVAL_MS           = 10000;  // Warning flash interval (10 seconds)
   static constexpr uint32_t WARNING_DURATION_MS           = 1000;   // Warning flash duration (1 second)
@@ -361,6 +362,13 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
       disablePinSensing(KeyScannerProps::matrix_col_pins[i]);
     }
     disablePinSensing(BatteryGaugeProps::alert_pin);
+    // The encoder pins get sense detection at sleep entry (setupGPIOTE); tear
+    // it down on wake like the columns, or they keep PORT→PPI→EGU3 armed for
+    // the whole awake session, firing spurious SWI3 interrupts on every turn.
+    for (uint8_t i = 0; i < NUM_ENCODERS; i++) {
+      disablePinSensing(ENCODER_CONFIGS[i].pinA);
+      disablePinSensing(ENCODER_CONFIGS[i].pinB);
+    }
   }
 
 
@@ -456,17 +464,22 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
       uint32_t encoder_a = g_ADigitalPinMap[ENCODER_CONFIGS[i].pinA];
       uint32_t encoder_b = g_ADigitalPinMap[ENCODER_CONFIGS[i].pinB];
 
-      // Configure encoder pins with pull-ups and LOW sense detection
-      // This won't interfere with SwEncoder because we're just adding sense detection
-      // to the existing pin configuration
-      nrf_gpio_cfg_sense_input(encoder_a, NRF_GPIO_PIN_PULLUP, NRF_GPIO_PIN_SENSE_LOW);
-      nrf_gpio_cfg_sense_input(encoder_b, NRF_GPIO_PIN_PULLUP, NRF_GPIO_PIN_SENSE_LOW);
+      // Sense polarity must be opposite the pin's current resting level. With
+      // 2-steps-per-detent encoders, half of all legitimate detent positions
+      // rest with A/B LOW; hardcoding SENSE_LOW then asserts the port-wide
+      // DETECT signal immediately, and while any pin holds DETECT high no
+      // other pin (i.e. no key column) can generate the PORT event needed to
+      // wake — the keyboard sleeps unwakeable until the knob moves again.
+      nrf_gpio_cfg_sense_input(encoder_a,
+                               NRF_GPIO_PIN_PULLUP,
+                               nrf_gpio_pin_read(encoder_a) ? NRF_GPIO_PIN_SENSE_LOW : NRF_GPIO_PIN_SENSE_HIGH);
+      nrf_gpio_cfg_sense_input(encoder_b,
+                               NRF_GPIO_PIN_PULLUP,
+                               nrf_gpio_pin_read(encoder_b) ? NRF_GPIO_PIN_SENSE_LOW : NRF_GPIO_PIN_SENSE_HIGH);
     }
 
     // Set up PPI to route PORT events to our interrupt handler
     setupPPIInterrupt();
-
-    input_event_pending_ = false;
   }
 
   /**
@@ -584,6 +597,13 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
   }
 
   bool enterDeepSleep() {
+    // Clear the wake flag BEFORE configuring any sense pins. If a key press,
+    // encoder edge, or gauge alert fires while the configuration below is in
+    // flight, the PORT→PPI→EGU3 handler sets this flag and the WFE loop exits
+    // immediately instead of the event being silently swallowed (which left
+    // the board asleep holding DETECT high, unwakeable by any other pin).
+    input_event_pending_ = false;
+
     ble().prepareForSleep();
     disableLEDPower();
     keyScanner().suspendTimer();
@@ -754,8 +774,20 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
       if (!mcu().USBPowerDetected()) {
         // Check for shutdown threshold
         if (isBatteryBelowShutdownThreshold(voltage_mv)) {
+          // A LiPo under Bluetooth TX load transiently sags below the
+          // shutdown threshold while still holding usable charge, and the
+          // fuel gauge's VALRT alert is set to this same voltage — so a
+          // single unfiltered sample used to shut the board down at ~20%
+          // charge. Require three consecutive sub-threshold readings.
+          if (++consecutive_shutdown_readings_ < 3) {
+            return;
+          }
           battery_status_ = BatteryStatus::Shutdown;
           // Right now, the best thing we can do is to turn off Bluetooth and the LED and the keyscanner.
+
+          // Clear the wake flag before configuring sense pins so an input
+          // arriving mid-configuration exits the wait instead of being lost.
+          input_event_pending_ = false;
 
           ble().prepareForSleep();
           disableLEDPower();
@@ -777,11 +809,18 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
           mcu().disableFPUForSleep();
 
           sd_power_mode_set(NRF_POWER_MODE_LOWPWR);
-          // vTaskSuspendAll();
-          while (1) {
+          // Sleep until any sensed input (key press, encoder edge) or USB
+          // power arrives, then reset into normal operation. The previous
+          // unconditional while(1){waitForEvent();} ignored the wake flag
+          // entirely: nothing — not even plugging in USB — could revive the
+          // board short of the power switch.
+          while (!input_event_pending_) {
             waitForEvent();
+            if (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) {
+              input_event_pending_ = true;
+            }
           }
-
+          NVIC_SystemReset();
 
         } else if (isBatteryBelowWarningThreshold(voltage_mv)) {
           // Check for warning threshold
@@ -796,10 +835,16 @@ class Preonic : public kaleidoscope::device::Base<PreonicProps> {
           battery_status_ = BatteryStatus::Normal;
           warning_active_ = false;
         }
+        // Any reading above the shutdown threshold clears the strike count —
+        // only sustained undervoltage may shut the board down.
+        if (!isBatteryBelowShutdownThreshold(voltage_mv)) {
+          consecutive_shutdown_readings_ = 0;
+        }
       } else {
         // On USB power, battery status is normal
-        battery_status_ = BatteryStatus::Normal;
-        warning_active_ = false;
+        battery_status_                = BatteryStatus::Normal;
+        warning_active_                = false;
+        consecutive_shutdown_readings_ = 0;
       }
     }
 
