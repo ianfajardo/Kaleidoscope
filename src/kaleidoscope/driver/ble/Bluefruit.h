@@ -141,6 +141,10 @@ class BLEBluefruit : public Base {
   static constexpr uint16_t SUPERVISION_TIMEOUT_MS = 400;
   static constexpr int8_t CONN_TX_POWER            = -4;
   static constexpr int8_t SLEEP_TX_POWER           = -40;  // Minimum TX power for sleep
+  // Advertising interval used while deep-sleeping disconnected, in 0.625ms
+  // units: 1636 = 1022.5ms, the standard "slow advertising" cadence hosts
+  // (including Apple's guidelines) are built to scan for.
+  static constexpr uint16_t SLEEP_ADV_INTERVAL = 1636;
 
   // MTU and queue size configuration
   static constexpr uint16_t MTU_SIZE            = 23;

@@ -86,6 +86,17 @@ void BLEBluefruit::prepareForSleep() {
     // Set to lowest power level
     Bluefruit.setTxPower(SLEEP_TX_POWER);
     DEBUG_BLE_MSG("Reduced TX power to minimum for sleep: ", SLEEP_TX_POWER, "dBm");
+  } else if (!Bluefruit.Periph.connected() && Bluefruit.Advertising.isRunning()) {
+    // Advertising for reconnection while deep-sleeping: nobody is typing, so
+    // reconnect latency is cheap — re-advertise at ~1s intervals instead of
+    // 152.5ms. SoftDevice keeps advertising through WFE sleep either way;
+    // this cuts the radio duty cycle (and idle-disconnected battery drain)
+    // by ~6-7x. restoreAfterSleep() restarts fast advertising on any wake.
+    Bluefruit.Advertising.stop();
+    Bluefruit.Advertising.setInterval(SLEEP_ADV_INTERVAL, SLEEP_ADV_INTERVAL);
+    Bluefruit.Advertising.setFastTimeout(1);
+    Bluefruit.Advertising.start(0);
+    DEBUG_BLE_MSG("Switched to slow advertising for sleep");
   }
 }
 
