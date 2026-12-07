@@ -23,8 +23,14 @@
 #include "kaleidoscope/plugin/USBAutoSwitcher.h"
 #include "kaleidoscope/Runtime.h"
 
+#include <InternalFileSystem.h>
+
 namespace kaleidoscope {
 namespace plugin {
+
+// Kept outside the EEPROM-emulation pages: adding a slice there would move
+// every later slice, including the keymap, and invalidate the settings CRC.
+static constexpr const char *FALLBACK_BLE_DEVICE_PATH = "/ble_slot.dat";
 
 // Initialize static members
 uint8_t USBAutoSwitcher::fallback_ble_device_ = 1;  // Default to BLE device 1
@@ -37,6 +43,8 @@ EventHandlerResult USBAutoSwitcher::onSetup() {
   // Record startup time for delay calculation
   startup_time_        = Runtime.millisAtCycleStart();
   startup_switch_done_ = false;
+
+  loadFallbackBLEDevice();
 
   // Initialize current mode tracking
   current_host_mode_ = getCurrentHostMode();
@@ -140,9 +148,34 @@ void USBAutoSwitcher::switchToUSB() {
 void USBAutoSwitcher::updateFallbackBLEDevice(uint8_t device_id) {
   // Only update if this is a valid BLE device ID
   if (device_id >= 1 && device_id <= 4) {
-    fallback_ble_device_ = device_id;
-    current_host_mode_   = MODE_BLE;
+    if (device_id != fallback_ble_device_) {
+      fallback_ble_device_ = device_id;
+      saveFallbackBLEDevice();
+    }
+    current_host_mode_ = MODE_BLE;
   }
+}
+
+void USBAutoSwitcher::loadFallbackBLEDevice() {
+  using Adafruit_LittleFS_Namespace::File;
+  using Adafruit_LittleFS_Namespace::FILE_O_READ;
+  File file(FALLBACK_BLE_DEVICE_PATH, FILE_O_READ, InternalFS);
+  if (!file) return;
+  uint8_t device_id = 0;
+  if (file.read(&device_id, 1) == 1 && device_id >= 1 && device_id <= 4) {
+    fallback_ble_device_ = device_id;
+  }
+  file.close();
+}
+
+void USBAutoSwitcher::saveFallbackBLEDevice() {
+  using Adafruit_LittleFS_Namespace::File;
+  using Adafruit_LittleFS_Namespace::FILE_O_OVERWRITE;
+  File file(FALLBACK_BLE_DEVICE_PATH, FILE_O_OVERWRITE, InternalFS);
+  if (!file) return;
+  file.seek(0);
+  file.write(&fallback_ble_device_, 1);
+  file.close();
 }
 
 uint8_t USBAutoSwitcher::getCurrentHostMode() {
