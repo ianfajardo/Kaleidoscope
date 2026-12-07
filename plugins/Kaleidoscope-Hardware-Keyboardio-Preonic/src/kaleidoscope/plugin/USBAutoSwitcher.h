@@ -34,7 +34,8 @@ namespace plugin {
  * @brief Automatic USB/BLE device switching for Keyboardio Preonic
  * 
  * This plugin automatically switches between USB and Bluetooth connections:
- * - On startup without USB data: switch to last-used BLE device (default: device 1)
+ * - On startup without USB data: switch to last-used BLE device, remembered
+ *   across power cycles (default: device 1)
  * - USB data connected while on BLE: switch to USB
  * - USB data disconnected while on USB: switch to last-used BLE device
  * 
@@ -94,6 +95,10 @@ class USBAutoSwitcher : public kaleidoscope::Plugin {
    * Called when BLE device connection status changes
    */
   void updateFallbackBLEDevice(uint8_t device_id);
+
+  // Persist the fallback BLE device so a power cycle returns to the same slot.
+  static void loadFallbackBLEDevice();
+  static void saveFallbackBLEDevice();
 
   /**
    * @brief Get current host connection mode from device
