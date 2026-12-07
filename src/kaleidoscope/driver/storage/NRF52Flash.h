@@ -149,6 +149,18 @@ class StorageFileManager {
     return true;
   }
 
+  // Walk every metadata and file block. Unlike quickHealthCheck(), this sees a
+  // corrupt directory continuation block: Adafruit's File wrapper reports that
+  // as end-of-directory, leaving a filesystem that mounts and lists fine but
+  // fails every file create with LFS_ERR_CORRUPT, so nothing is ever saved.
+  static bool allBlocksReadable() {
+    InternalFS._lockFS();
+    int rc = lfs_traverse(
+      InternalFS._getFS(), [](void *, lfs_block_t) -> int { return 0; }, nullptr);
+    InternalFS._unlockFS();
+    return rc == 0;
+  }
+
   // Initialize the filesystem
   static bool initFilesystem() {
     STORAGE_DEBUG_TRACE("Initializing filesystem");
@@ -166,12 +178,17 @@ class StorageFileManager {
         STORAGE_DEBUG_TRACE("Filesystem format FAILED");
         return false;
       }
-      return InternalFS.begin();
+      if (!InternalFS.begin()) return false;
+      // Bluefruit created its bond directories before we got here and only
+      // does so at boot; without them, new pairings cannot be saved.
+      InternalFS.mkdir("/adafruit/bond_prph");
+      InternalFS.mkdir("/adafruit/bond_cntr");
+      return true;
     };
 
     // First attempt to mount (this already tries format-on-failure inside begin())
     if (InternalFS.begin()) {
-      if (quickHealthCheck()) {
+      if (allBlocksReadable() && quickHealthCheck()) {
         STORAGE_DEBUG_TRACE("Filesystem mounted & healthy");
         return true;
       }
